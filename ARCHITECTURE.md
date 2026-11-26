@@ -1,8 +1,10 @@
 # Architecture
 
 ## Big picture
+The diagram below is the original **preset engine** (no longer routed; kept for the artist dashboard). The live flow
+is the take flow in the next section, served by `server/` under `/api/v1` with accounts and Postgres (see "API").
 ```
- Browser (React + three.js)                 FastAPI  (app.py, :8080)                    Audio engine (engine.py)
+ Browser (React + three.js)                 FastAPI  (legacy, :8080)                    Audio engine (engine.py)
  ─────────────────────────                  ─────────────────────────                   ────────────────────────
  pick vocal / sound / part / key / beat ──► POST /api/jobs ──► thread ──────────────►  process():
                                              returns {id}                                load (ffmpeg → float32)
@@ -18,13 +20,13 @@
 ## Current flow: analyse → (auto-tune key) → fix
 The UI no longer offers presets. The preset engine (`engine.process`, `/api/jobs`, `/api/sounds`, the `presets/` folder) stays for the future artist dashboard.
 
-1. **Analyse.** `POST /api/takes` (`vocal`) keeps the upload at `out/takes/{id}_in.ext` (never served; cleared at the next server start). Phantom then writes `analysis` (its report), `score` (0–100 studio readiness) and `plan` (the fix steps it would run).
-2. **Key (only if auto-tune is on).** `POST /api/takes/{id}/key` → `keys.detect`. It calls the key-service (`KEY_SERVICE_URL`, Essentia 3-profile vote) and falls back to `engine.detect_key` (librosa) if that's down.
-3. **Fix.** `POST /api/takes/{id}/fix` takes `{autotune: off|light|medium|heavy, key, style: rap|melodic|pop}`.
+1. **Analyse.** `POST /api/v1/takes` (`vocal`) keeps the upload at `out/takes/{id}_in.ext` (never served; deleted when the take expires: guests 24 h, accounts 7 days). Phantom then writes `analysis` (its report), `score` (0–100 studio readiness) and `plan` (the fix steps it would run).
+2. **Key (only if auto-tune is on).** `POST /api/v1/takes/{id}/key` → `keys.detect`. It calls the key-service (`KEY_SERVICE_URL`, Essentia 3-profile vote) and falls back to `engine.detect_key` (librosa) if that's down.
+3. **Fix.** `POST /api/v1/takes/{id}/fix` (signed in; charges the free mix or a credit) takes `{autotune: off|light|medium|heavy, key, style: rap|melodic|pop}`.
    - `fixer.plan` turns findings into steps, and `fixer.fix` applies them with pedalboard + librosa + engine helpers.
    - The output is re-analysed and stored as `analysis_after`, `score_after` and `fixed[]`.
    - Clipping and lossy files are never counted as fixed: the damage is baked in, so the score keeps their penalty.
-4. **Polling.** `GET /api/jobs/{id}` reports status `analysing` → `analysed` → `fixing` → `done` (or `error`). It uses the same `stage`/`slot` fields the Pipeline UI already reads.
+4. **Polling.** `GET /api/v1/takes/{id}` reports status `analysing` → `analysed` → `fixing` → `done` (or `error`). It uses the same `stage`/`slot` fields the Pipeline UI already reads.
 
 **Key detection (`keys.py`).** Essentia (the key-service) is made for full mixes. On dry vocals it got the 7 notes right only 62% of the time, and it picked C major for an F# minor take. Now:
 
@@ -37,7 +39,7 @@ The UI no longer offers presets. The preset engine (`engine.process`, `/api/jobs
      - time on the note;
      - the longest notes.
    - Essentia on the vocal is only a +0.15 tie-break vote.
-2. **Beat (optional, most accurate).** `POST /api/takes/{id}/key` accepts a `beat` file, stored in `out/takes`, never served.
+2. **Beat (optional, most accurate).** `POST /api/v1/takes/{id}/key` accepts a `beat` file, stored in `out/takes`, never served.
    - The key-service reads the instrumental. Its key is used only if the vocal's held notes fit that scale within 10% of the best scale.
    - A wrong beat reading therefore can't override a clear vocal.
 3. **Honest output.** `alternatives` (top 4) are shown as one-tap chips. `low_confidence` plus a plain warning appear when another 7-note set fits just as well (< 1% apart), because the melody never sings the note that separates them.
@@ -82,14 +84,14 @@ The UI no longer offers presets. The preset engine (`engine.process`, `/api/jobs
 - the Mix crossfade s0↔s1;
 - Warmth/Brightness shelves (biquads at Q 0.7071, the same as pedalboard's shelves on the server);
 - the doubler (LFO-modulated DelayNodes);
-- a 2nd-order Butterworth send into a ConvolverNode, using the server's own IRs from `/api/ir/{room|plate|hall}.wav` with normalization off;
+- a 2nd-order Butterworth send into a ConvolverNode, using the server's own IRs from `/api/v1/ir/{room|plate|hall}.wav` with normalization off;
 - a feedback ping-pong echo;
 - ducking via `setValueCurveAtTime` with the server's curve;
 - a preview limiter.
 
 **Every knob changes the audio graph directly, with no server call** (measured: Mix to 45% in 32 ms while playing).
 
-**Download** = `POST /api/takes/{id}/mix` with the rack settings. The server runs `fixer.render(s0, s1, duck, s)` and writes the true-peak -12 LUFS master as `{id}_v{n}`; the newest export wins. It's skipped when the settings are unchanged.
+**Download** = `POST /api/v1/takes/{id}/mix` with the rack settings. The server runs `fixer.render(s0, s1, duck, s)` and writes the true-peak -12 LUFS master as `{id}_v{n}`; the newest export wins. It's skipped when the settings are unchanged.
 
 The **Mix** knob is plain dry/wet between the two stems, and it starts at **40%** (`fixer.DEFAULTS`). Both have the same tuning and no latency between them, so there's no comb filtering.
 
@@ -195,15 +197,47 @@ Unit tests: `PYTHONPATH=. .venv/Scripts/python -m pytest tests/`.
 4. **Shift (click-free):** the shift is rounded to 10-cent steps, and runs shorter than 60 ms are merged. Each run gets a **constant** Rubber Band pitch shift with formants preserved, and runs are joined with 20 ms equal-power crossfades.
    - Why: passing a per-sample pitch *array* to `pedalboard.time_stretch` clicks at every 1024-sample chunk, which doubled the clicks. This is the crackle bug that was fixed.
 
-## API
-| Method | Path | Body / result |
-|---|---|---|
-| GET | `/api/sounds` | `{sounds:[{id,role,name,blurb,from,chain[],skipped[],autotune}], parts:[…]}` |
-| POST | `/api/jobs` | form: `vocal` (file), `part`, `sound`, `key` (`auto` / `preset` / `"A minor"`), optional `beat` → `{id}` |
-| GET | `/api/jobs/{id}` | `status` (running/done/error), `stage`, `slot`, `elapsed`, `key`, `bpm`, `lufs_raw`, `lufs_out`, `peaks_before`, `peaks_after`, `mp3`, `wav`, `raw`, `seconds`, `analysis` (Phantom `full_diagnostic` of the raw take) or `analysis_error` |
-| GET | `/api/file/{name}` | download (`{id}.mp3`, `{id}.wav` 16-bit dithered; saved as "<upload name> - <Style> mix.ext", `{id}_raw.mp3` = Before) |
+## API (`server/`, all under `/api/v1`)
+REST, JSON, versioned: a breaking change goes to `/api/v2` while v1 keeps working. Every write needs the
+`X-CSRF-Token` header (`web/src/api.js` adds it). Access rules and limits are in SECURITY.md.
 
-Jobs live in memory (`JOBS` dict), so they disappear on restart. Files stay in `out/jobs/`.
+| Method | Path | Who | Body / result |
+|---|---|---|---|
+| GET | `/auth/me` | anyone | `{user|null, google_enabled, payments_enabled}`; sets the CSRF cookie |
+| POST | `/auth/signup` · `/auth/login` · `/auth/logout` · `/auth/logout-all` | — | session cookie (HttpOnly) |
+| POST | `/auth/verify-email` · `/auth/resend-verification` · `/auth/forgot-password` · `/auth/reset-password` · `/auth/change-password` | — | one-time tokens from email |
+| GET | `/auth/google/start` → `/auth/google/callback` | — | OIDC + PKCE, then redirect to `/?signed_in=1` |
+| GET | `/sounds` · `/ir/{room|plate|hall}.wav` | anyone | preset list, reverb IRs |
+| POST | `/takes` | guest or user | multipart `vocal` → `{id}` (32 hex) |
+| GET | `/takes` · `/takes/{id}` | owner | list (users) · live status: `analysing → analysed → fixing → done | error`, `stage`, `slot`, results, `charged` |
+| DELETE | `/takes/{id}` | owner | removes the row and every file |
+| POST | `/takes/{id}/key` | owner | optional `beat` file → key info |
+| POST | `/takes/{id}/fix` | signed-in owner | `{autotune, key, style}` → `{id, charged}`; **401** sign in, **403** `email_unverified`, **402** paywall `{plans}`, **503** busy |
+| POST | `/takes/{id}/mix` | signed-in owner, paid take | rack settings → `{version}` |
+| GET | `/files/{name}` | owner (renders: paid takes only) | `{id}.mp3/.wav`, `{id}_raw.mp3`, `{id}_s0/1.flac` |
+| GET | `/billing/plans` · `/billing/history` | anyone · user | ₹ packs (paise) · credit ledger |
+| POST | `/billing/orders` → `/billing/verify` | user | Razorpay order → HMAC-checked payment → credits |
+| POST | `/billing/webhook` | Razorpay | signed `payment.captured` / `order.paid` |
+| GET/PATCH/POST/PUT | `/admin/stats` · `/admin/users[/{id}]` · `/admin/users/{id}/credits` · `/admin/takes` · `/admin/payments` · `/admin/audit` · `/admin/plans` | admin | management |
+| GET | `/health` · `/ready` | anyone | liveness · DB + Redis check |
+
+**State.** Each take is a row in `vp.takes` (owner, status, `charged`, expiry) whose `state` JSONB holds what the
+pipeline produced. Progress ticks live in memory (`pipeline.LIVE`) and are saved on every status change, so a restart
+keeps finished takes. Takes caught mid-mix are marked "interrupted" (already-paid ones re-run free).
+
+**Work.** `pipeline.HEAVY` is a bounded pool (`VP_MAX_CONCURRENT_JOBS`, queue cap `VP_MAX_QUEUED_JOBS`) for fix,
+restore and mix exports; `LIGHT` (4 threads) runs analyses. AI restoration: pre-started for signed-in uploads,
+never for anonymous guests; a mix that finds it unstarted runs it inline (no worker waits on a queued job).
+The torch work itself always runs on ONE thread (`pipeline.RESTORER`): on a Mac, PyTorch's GPU backend (MPS) hangs
+forever when a model loaded on one thread is used from another. If a restoration ever exceeds 25 min, restoration is
+switched off until restart (`/api/v1/ready` shows `restore_ok:false`) and mixes continue without it.
+**Stuck job?** `kill -USR1 <server pid>` prints every thread's Python stack into the server log. A purge thread deletes expired takes and orphan files every 10 min.
+
+**Tables** (`server/models.py`, migrations in `migrations/versions/`): `users`, `sessions`, `email_tokens`, `takes`,
+`credit_ledger` (append-only), `plans`, `payments`, `audit_log` (append-only).
+
+The legacy preset engine (`engine.process`, FL `.fst` sounds) is still in the code for the future artist dashboard,
+but no route runs it any more (`POST /api/jobs` was removed).
 
 ## Frontend (`web/src`)
 | File | What it does |

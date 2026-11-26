@@ -23,3 +23,10 @@ samples/*.opus
 *.bak-*
 static/
 .DS_Store
+
+# secrets and local config (never commit)
+.env
+.env.*
+!.env.example
+.bak-*/
+.playwright-mcp/

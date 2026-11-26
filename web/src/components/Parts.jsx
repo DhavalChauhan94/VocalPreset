@@ -32,7 +32,7 @@ export function Dropzone({ label, hint, file, onFile, accent = "ember", optional
             {optional && !file && <span className="text-xs font-normal text-mist/80">optional</span>}
           </div>
           <div className="truncate text-sm text-mist">
-            {file ? `${(file.size / 1048576).toFixed(1)} MB, tap to swap` : hint}
+            {file ? (file.size ? `${(file.size / 1048576).toFixed(1)} MB, tap to swap` : "Saved in your account, tap to swap") : hint}
           </div>
         </div>
         {file && optional && (

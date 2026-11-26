@@ -2,6 +2,16 @@
 
 The newest entries come first. Each entry lists what changed for users, then what changed under the hood.
 
+
+## 2026-11-21 — production layer (branch production-hardening)
+- New `server/` package: versioned REST API under `/api/v1` (auth, takes, files, billing, admin); `app.py` is now a shim.
+- PostgreSQL + Alembic (users, sessions, takes, credits, plans, payments, audit log); Redis rate limits.
+- Accounts (email/password + Google), email verification, password reset, admin role and `/admin` panel.
+- Guest → sign up at Fix → 1 free mix → ₹ paywall (Razorpay, HMAC-verified, idempotent; refunds on failure).
+- Security: CSRF, brute-force lockout, owner-only takes/files (404 for others), CSP + headers, body caps, bounded job pool, expiring uploads.
+- Fixed: restoration could deadlock the worker pool; `_title` now strips Windows paths on every OS (friend's Mac test failure).
+- Removed the unused `POST /api/jobs` preset route (engine code kept).
+
 ## 2026-11-14: New sound engine merged into `main`, system brief
 - **`sound-engine` → `main`:** the AI restoration + pro-processor engine below is now in `main`.
 - **`SYSTEM-BRIEF.md`:** the whole system on one page (flow, fix chain, files, rules, open items) to hand to Claude Code; CLAUDE.md points to it first.

@@ -4,6 +4,8 @@ import Report from "./components/Report.jsx";
 import MixPanel from "./components/MixPanel.jsx";
 import StylePicker, { VOCAL_STYLES } from "./components/StylePicker.jsx";
 import { createMixEngine } from "./mixEngine.js";
+import { api } from "./api.js";
+import { AuthModal, Paywall, ResetPassword, UserMenu, VerifyBanner, useAuth } from "./auth.jsx";
 import { Dropzone, Pipeline, Waveform } from "./components/Parts.jsx";
 
 // three.js is ~80% of the JS and only draws the backdrop: load it after the page shows
@@ -66,6 +68,22 @@ function ThemeSwitch({ choice, onChange }) {
 
 export default function App() {
   const [theme, themeChoice, setThemeChoice] = useTheme();
+  const auth = useAuth();
+  const [authFor, setAuthFor] = useState(null);     // why the sign-in modal is open (null = closed)
+  const [paywall, setPaywall] = useState(null);
+  const [resetToken, setResetToken] = useState(null);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {                                 // links from emails: ?verify=… / ?reset=… / back from Google
+    const q = new URLSearchParams(location.search);
+    const clean = () => history.replaceState(null, "", location.pathname);
+    if (q.get("verify")) {
+      api("/auth/verify-email", { method: "POST", json: { token: q.get("verify") } })
+        .then(() => { setNotice("Email confirmed. Your free mix is ready to use."); auth.refresh(); })
+        .catch((e) => setNotice(e.message)).finally(clean);
+    } else if (q.get("reset")) { setResetToken(q.get("reset")); clean(); }
+    else if (q.get("signed_in")) { auth.refresh(); clean(); }
+    else if (q.get("auth_error")) { setNotice("Google sign-in didn't complete. Try again or use email."); clean(); }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [vocal, setVocal] = useState(null);
   const [job, setJob] = useState(null);        // the take as the server sees it (polled)
   const [err, setErr] = useState("");
@@ -88,11 +106,11 @@ export default function App() {
       await new Promise((res) => setTimeout(res, 400));
       if (me !== takeNo.current) return null;
       let r;
-      try { r = await fetch(`/api/jobs/${id}`); misses = 0; } catch (e) {
+      try { r = await fetch(`/api/v1/takes/${id}`, { credentials: "same-origin" }); misses = 0; } catch (e) {
         if (++misses < 15) continue;   // ~6 s of retries rides out a server restart
         throw e;
       }
-      if (r.status === 404) throw new Error("The server restarted and lost this take. Drop the file again.");
+      if (r.status === 404) throw new Error("This take has expired or isn't yours. Drop the file again.");
       const j = await r.json();
       setJob(j);
       if (j.status === "error") throw new Error(j.error);
@@ -112,9 +130,7 @@ export default function App() {
     try {
       const fd = new FormData();
       fd.append("vocal", file);
-      const r = await fetch("/api/takes", { method: "POST", body: fd });
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.detail || "Upload failed");
+      const d = await api("/takes", { method: "POST", form: fd });
       await poll(d.id, ["analysed"]);
     } catch (e) { setErr(explain(e)); setJob(null); }
   };
@@ -126,9 +142,7 @@ export default function App() {
     try {
       const fd = new FormData();
       if (beatFile) fd.append("beat", beatFile);
-      const r = await fetch(`/api/takes/${id}/key`, { method: "POST", body: fd });
-      const d = await r.json();
-      if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Couldn't find the key");
+      const d = await api(`/takes/${id}/key`, { method: "POST", form: fd });
       setKeyInfo(d); setChosenKey(d.key_string);
     } catch (e) { setKeyError(explain(e)); } finally { setKeyLoading(false); }
   };
@@ -137,19 +151,25 @@ export default function App() {
   }, [tune, job?.id, job?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------- 3. fix it ----------
-  const fix = async () => {
+  // The last button: guests sign up here (their upload moves to the new account), then the mix runs.
+  const fix = async (justSignedIn = false) => {
     stop(); setErr("");
+    if (!auth.user && !justSignedIn) { setAuthFor("Sign up free to get your mix. Your first one is on us."); return; }
     try {
-      const r = await fetch(`/api/takes/${job.id}/fix`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ autotune: tune ? level : "off", key: tune ? chosenKey : null, style }),
-      });
-      const d = await r.json();
-      if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Couldn't start the fix");
+      await api(`/takes/${job.id}/fix`, { method: "POST", json: { autotune: tune ? level : "off", key: tune ? chosenKey : null, style } });
       setJob((j) => ({ ...j, status: "fixing", stage: "Planning the fix", slot: 0 }));
-      await poll(job.id, ["done"], true);
-    } catch (e) { setErr(explain(e)); setJob((j) => j && { ...j, status: "analysed" }); }
+      auth.refresh();                               // the "1 free" badge updates now, not when the mix ends
+      await poll(job.id, ["done"], true);           // true: Fix waits for the re-check; the vocal is playable before it
+      auth.refresh();
+    } catch (e) {
+      setJob((j) => j && { ...j, status: "analysed" });
+      if (e.status === 402) setPaywall(e.detail);
+      else if (e.status === 401) setAuthFor("Your session ended. Sign in again to get your mix.");
+      else if (e.code === "email_unverified") setErr("Confirm your email first: we sent you a link (check spam too).");
+      else setErr(explain(e));
+    }
   };
+  const fixRef = useRef(fix); fixRef.current = fix;
   const busy = job?.status === "analysing" || job?.status === "fixing";
   const done = job?.status === "done" || job?.status === "mixing";
   const nProblems = job?.analysis?.problems?.problems?.length ?? 0;
@@ -221,11 +241,7 @@ export default function App() {
     if (!same) {
       setExporting(kind);
       try {
-        const r = await fetch(`/api/takes/${job.id}/mix`, {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(mixS),
-        });
-        const d = await r.json();
-        if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Couldn't export the mix");
+        await api(`/takes/${job.id}/mix`, { method: "POST", json: mixS });
         j = await poll(job.id, ["done"]);
         if (j?.mix_error) throw new Error(j.mix_error);
       } catch (e) { setMixError(explain(e)); setExporting(""); return null; }
@@ -260,6 +276,22 @@ export default function App() {
 
   const reset = () => { stop(); takeNo.current += 1; setVocal(null); setJob(null); setErr(""); };
 
+  // Signed-in: offer the last takes (e.g. after clicking the email link the page reloads empty)
+  const [recent, setRecent] = useState([]);
+  useEffect(() => {
+    if (!auth.user) { setRecent([]); return; }
+    if (job) return;
+    api("/takes").then((d) => setRecent(d.takes.filter((t) => ["analysed", "done"].includes(t.status)).slice(0, 3))).catch(() => {});
+  }, [auth.user?.id, job]); // eslint-disable-line react-hooks/exhaustive-deps
+  const resume = async (t) => {
+    stop(); takeNo.current += 1; setErr("");
+    try {
+      const j = await api(`/takes/${t.id}`);
+      setVocal({ name: t.title, size: 0 }); setJob(j);
+      if (j.style) setStyle(j.style);
+    } catch (e) { setErr(e.message); }
+  };
+
   return (
     <>
       <Suspense fallback={null}>
@@ -277,8 +309,12 @@ export default function App() {
           <div className="flex items-center gap-2">
             <span className="glass hidden rounded-full px-2.5 py-1 font-mono text-[10px] text-mist sm:inline">analyse, tune, fix</span>
             <ThemeSwitch choice={themeChoice} onChange={setThemeChoice} />
+            <UserMenu onSignIn={() => setAuthFor("")} />
           </div>
         </header>
+        <VerifyBanner />
+        {notice && <div className="glass mt-3 rounded-2xl px-4 py-2.5 text-sm" role="status">{notice}
+          <button onClick={() => setNotice("")} className="ml-2 text-mist" aria-label="Dismiss">×</button></div>}
 
         <div className="lg:grid lg:flex-1 lg:grid-cols-[1.1fr_1fr] lg:items-center lg:gap-16">
         <section className="rise mt-[18vh] mb-7 sm:mt-[14vh] lg:mt-0 lg:mb-0">
@@ -307,6 +343,17 @@ export default function App() {
             </div>
             <Dropzone label="Drop your vocal here" hint="Dry take: mp3, wav, m4a, WhatsApp voice note or video"
               file={vocal} onFile={onVocal} scanning={job?.status === "analysing"} />
+            {!job && recent.length > 0 && (
+              <div className="space-y-1.5 px-1 pt-1">
+                <div className="text-xs text-mist">Continue where you left off</div>
+                {recent.map((t) => (
+                  <button key={t.id} onClick={() => resume(t)} className="slot flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm hover:bg-fg/[.06]">
+                    <span className="truncate">{t.title}</span>
+                    <span className="text-xs text-mist">{t.status === "done" ? "mixed" : "ready to fix"}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             {job && <StylePicker value={style} onChange={pickStyle} />}
             {job?.status === "analysing" && (
               <p className="chip-in px-1 text-sm text-mist">Listening to your take like an engineer would: noise, hum, harsh spots, loudness and more.</p>
@@ -323,10 +370,10 @@ export default function App() {
                 keyLoading={keyLoading} keyError={keyError} chosenKey={chosenKey} onKey={setChosenKey}
                 beat={beat} onBeat={(f) => { setBeat(f); if (f) detectKey(job.id, f); }} />
             </>)}
-            <button disabled={job?.status !== "analysed" || !style || (tune && (keyLoading || !chosenKey))} onClick={fix}
+            <button disabled={job?.status !== "analysed" || !style || (tune && (keyLoading || !chosenKey))} onClick={() => fix()}
               className="btn-glow btn-sheen mt-3 w-full rounded-2xl bg-gradient-to-b from-[var(--ember-hi)] to-ember py-4 text-lg font-bold tracking-tight text-white transition duration-200 hover:brightness-110 disabled:opacity-40 disabled:shadow-none"
               style={{ fontStretch: "108%" }}>
-              {!job ? "Drop a vocal to start" : job.status === "analysing" ? "Analysing…" : !style ? "Pick your sound" : tune && keyLoading ? "Finding the key…" : "Fix my vocal"}
+              {!job ? "Drop a vocal to start" : job.status === "analysing" ? "Analysing…" : !style ? "Pick your sound" : tune && keyLoading ? "Finding the key…" : auth.user ? "Fix my vocal" : "Fix my vocal (free)"}
             </button>
             {err && <p className="text-sm text-ember">{err}</p>}
           </div>
@@ -419,9 +466,13 @@ export default function App() {
         {job && job.status !== "analysing" && (job.analysis || job.analysis_error) && <Report take={job} />}
 
         <footer className="mt-auto pt-10 text-center text-xs text-mist/50">
-          Processed on our server · nothing is shared
+          Processed on our server · private to your account · uploads auto-delete
         </footer>
       </main>
+      {authFor !== null && <AuthModal reason={authFor} onClose={() => setAuthFor(null)}
+        onDone={(u) => { setAuthFor(null); if (u && job?.status === "analysed" && style) fixRef.current(true); }} />}
+      {paywall && <Paywall info={paywall} onClose={() => setPaywall(null)} onPaid={() => { setPaywall(null); fixRef.current(true); }} />}
+      {resetToken && <ResetPassword token={resetToken} onDone={() => { setResetToken(null); setAuthFor(""); }} />}
     </>
   );
 }

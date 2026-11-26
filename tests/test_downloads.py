@@ -9,8 +9,9 @@ from fastapi.testclient import TestClient
 
 import app
 import engine
+from server import pipeline as P
 
-client = TestClient(app.app)
+from .helpers import Browser, fake_pipeline, make_admin
 needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not on PATH")
 
 
@@ -40,16 +41,14 @@ def test_titles_are_safe():
     assert app._title("गाना.m4a") == "vocal" and app._title(None) == "vocal"
 
 
-def test_download_gets_a_readable_name():
-    tid = "0123456789ab"
-    path = os.path.join(app.OUT, f"{tid}.mp3")
-    open(path, "wb").write(b"ID3")
-    app.JOBS[tid] = {"id": tid, "title": "Recording (154)", "style": "melodic", "t0": 0}
-    try:
-        r = client.get(f"/api/file/{tid}.mp3")
-        assert r.status_code == 200 and r.headers["content-type"] == "audio/mpeg"
-        assert 'filename="Recording (154) - Melodic mix.mp3"' in r.headers["content-disposition"]
-        assert client.get(f"/api/jobs/{tid}").json()["names"]["wav"] == "Recording (154) - Melodic mix.wav"
-    finally:
-        os.unlink(path)
-        app.JOBS.pop(tid)
+def test_download_gets_a_readable_name(monkeypatch):
+    fake_pipeline(monkeypatch)
+    b = Browser()
+    b.signup("dlname@example.com"); make_admin("dlname@example.com")
+    tid = b.upload().json()["id"]
+    assert b.post(f"/api/v1/takes/{tid}/fix", json={"style": "melodic"}).status_code == 200   # charged (admin)
+    open(os.path.join(app.OUT, f"{tid}.mp3"), "wb").write(b"ID3")
+    r = b.get(f"/api/v1/files/{tid}.mp3")
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/mpeg"
+    assert 'filename="Recording (154) - Melodic mix.mp3"' in r.headers["content-disposition"]
+    assert b.get(f"/api/v1/takes/{tid}").json()["names"]["wav"] == "Recording (154) - Melodic mix.wav"

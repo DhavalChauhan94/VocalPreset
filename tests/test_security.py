@@ -6,8 +6,10 @@ from fastapi.testclient import TestClient
 
 import app
 import engine
+from server import pipeline as P
+from server.config import get_settings
 
-client = TestClient(app.app)
+from .helpers import Browser
 
 
 def test_disguised_playlist_is_refused(tmp_path):
@@ -26,24 +28,32 @@ def test_concat_list_is_refused(tmp_path):
 
 
 def test_oversized_upload_refused_before_reading():
-    big = (app.MAX_MB + 5) * 1024 * 1024
-    r = client.post("/api/takes", content=b"x", headers={"content-length": str(big), "content-type": "multipart/form-data; boundary=x"})
+    b = Browser()
+    big = (get_settings().max_upload_mb + 5) * 1024 * 1024
+    r = b.c.post("/api/v1/takes", content=b"x", headers={"content-length": str(big), "x-csrf-token": b.csrf,
+                 "content-type": "multipart/form-data; boundary=x"})
     assert r.status_code == 413
 
 
 def test_uploads_and_paths_are_never_served():
-    for name in ("0123456789ab_in.wav", "0123456789ab_beat.wav", "..%2Fapp.py", "0123456789ab_s2.flac"):
-        assert client.get(f"/api/file/{name}").status_code == 404
+    tid = "0123456789abcdef0123456789abcdef"
+    for name in (f"{tid}_in.wav", f"{tid}_beat.wav", "..%2Fapp.py", f"{tid}_s2.flac", "..%2F..%2F.env"):
+        assert Browser().get(f"/api/v1/files/{name}").status_code == 404
 
 
-def test_restart_clears_unreachable_renders_and_uploads(tmp_path, monkeypatch):
-    # jobs are in memory: after a restart old files can't be reached, so startup deletes them
-    for name in ("OUT", "TAKES"):      # temp folders: never touch a running server's files
-        (tmp_path / name).mkdir()
-        monkeypatch.setattr(app, name, str(tmp_path / name))
-    paths = [os.path.join(app.OUT, "feedfacecafe.mp3"), os.path.join(app.TAKES, "feedfacecafe_in.wav")]
+def test_expired_takes_and_orphan_files_are_deleted():
+    """Uploads are people's voices: once a take expires its row and files go; files with no take go after an hour."""
+    import os
+    import time
+    from datetime import datetime, timedelta, timezone
+    from server.db import session_scope
+    from server.models import Take
+    old, orphan = "a" * 32, "b" * 32
+    with session_scope() as db:
+        db.add(Take(id=old, title="x", status="done", state={}, expires_at=datetime.now(timezone.utc) - timedelta(minutes=1)))
+    paths = [os.path.join(P.OUT, f"{old}.mp3"), os.path.join(P.TAKES, f"{old}_in.wav"), os.path.join(P.OUT, f"{orphan}.mp3")]
     for p in paths:
         open(p, "wb").write(b"x")
-    with TestClient(app.app):          # entering the client runs the app's startup
-        pass
+    os.utime(paths[2], (time.time() - 7200, time.time() - 7200))
+    P.purge_expired()
     assert not any(os.path.exists(p) for p in paths)
