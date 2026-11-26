@@ -28,10 +28,10 @@
 ```bash
 git clone https://github.com/DhavalChauhan94/VocalPreset.git
 cd VocalPreset
-start.bat          # Windows  → http://localhost:8080
+start.bat          # Windows  → http://localhost:8092
 ./start.sh         # macOS / Linux
 ```
-You need Python 3.11+, Node.js 20+ and ffmpeg. Phantom analysis and the key-service are optional: without them the site still runs, using a generic polish and the built-in key detector. See **[SETUP.md](SETUP.md)**.
+You need Python 3.11+, Node.js 20+, ffmpeg, PostgreSQL 14+ and Redis, plus a `.env` (copy `.env.example`; SETUP.md has the one-time database commands). Phantom analysis and the key-service are optional: without them the site still runs, using a generic polish and the built-in key detector. See **[SETUP.md](SETUP.md)**.
 
 ## Docs
 | File | What's in it |
@@ -47,7 +47,8 @@ You need Python 3.11+, Node.js 20+ and ffmpeg. Phantom analysis and the key-serv
 ## Main files
 | | |
 |---|---|
-| `app.py` | FastAPI: `/api/takes` (analyse → key → fix → mix export), downloads, serves the UI |
+| `server/` | FastAPI under `/api/v1`: accounts, takes (analyse → key → fix → mix), downloads, billing, admin; PostgreSQL + Redis (`app.py` is the entry) |
+| `SECURITY.md` | Security controls, go-live checklist, rollback |
 | `fixer.py` | The studio chain and the three vocal styles (`STYLES`) |
 | `tune.py` / `keys.py` | Auto-tune / key detection |
 | `analysis.py` | Phantom analysis over MCP (runs in WSL on Windows) |

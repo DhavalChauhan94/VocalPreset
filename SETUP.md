@@ -9,40 +9,68 @@
 
 ffmpeg reads every input format (mp3, wav, m4a, WhatsApp `.mpeg`/`.opus`, and the audio track of a video) and writes the MP3 downloads.
 
+## Database and Redis (one time)
+The app keeps accounts, takes, credits and payments in **PostgreSQL 14+** and its rate-limit counters in **Redis 6+**.
+```bash
+brew install postgresql@16 redis && brew services start postgresql@16 && brew services start redis   # mac
+```
+Create the database with two roles: an **owner** that runs migrations, and a least-privilege **app** role the server uses.
+Put two long random passwords in place of `OWNER_PW` and `APP_PW`:
+```bash
+psql -d postgres <<'SQL'
+CREATE ROLE vocalpreset_owner LOGIN PASSWORD 'OWNER_PW' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+CREATE ROLE vocalpreset_app   LOGIN PASSWORD 'APP_PW'   NOSUPERUSER NOCREATEDB NOCREATEROLE CONNECTION LIMIT 40;
+CREATE DATABASE vocalpreset OWNER vocalpreset_owner TEMPLATE template0;
+REVOKE ALL ON DATABASE vocalpreset FROM PUBLIC;
+GRANT CONNECT ON DATABASE vocalpreset TO vocalpreset_app;
+SQL
+psql -d vocalpreset <<'SQL'
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+CREATE SCHEMA vp AUTHORIZATION vocalpreset_owner;
+GRANT USAGE ON SCHEMA vp TO vocalpreset_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE vocalpreset_owner IN SCHEMA vp GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO vocalpreset_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE vocalpreset_owner IN SCHEMA vp GRANT USAGE, SELECT ON SEQUENCES TO vocalpreset_app;
+ALTER ROLE vocalpreset_app   IN DATABASE vocalpreset SET search_path = vp;
+ALTER ROLE vocalpreset_owner IN DATABASE vocalpreset SET search_path = vp;
+ALTER ROLE vocalpreset_app SET statement_timeout = '15s';
+SQL
+cp .env.example .env && chmod 600 .env     # then fill in VP_SECRET_KEY and both passwords
+```
+For the tests, repeat the two `psql` blocks with `vocalpreset_test` in place of `vocalpreset` (the tests empty that DB on every run).
+
 ## Run it (one command)
 ```bash
-./start.sh                 # http://localhost:8080
-PORT=9000 ./start.sh       # pick another port if 8080 is taken
+./start.sh                 # http://localhost:8092
+PORT=9000 ./start.sh       # another port
+.venv/bin/python -m server.cli create-admin you@example.com   # first admin account (asks for a password)
 ```
-**On Windows**, double-click `start.bat` or run it from the project folder. It runs `start.ps1`, which does the same four steps using `.venv\Scripts`:
-```powershell
-.\start.bat                # http://localhost:8080 (this PC only)
-.\start.bat -Port 9000     # another port
-.\start.bat -Lan           # also reachable from a phone on the same Wi-Fi
-```
-`start.sh` does four things:
+`start.sh` does five things:
 1. creates `.venv` and runs `pip install -r requirements.txt`
-2. runs `npm install` in `web/` (first time only)
-3. builds the React app into `web/dist`
-4. starts the FastAPI server, which serves both the API and the built page
+2. migrates the database (`alembic upgrade head`, as the owner role)
+3. runs `npm install` in `web/` (first time only)
+4. builds the React app into `web/dist`
+5. starts the server on **127.0.0.1** (local only; production goes behind an HTTPS proxy, see SECURITY.md)
 
-To open it **on your phone**: put the phone on the same Wi-Fi and open `http://<your-computer-ip>:8080`. On a Mac, `ipconfig getifaddr en0` prints the IP.
+Emails (verify, reset) go to `out/mail/*.eml` until `VP_SMTP_URL` is set: open the newest file to click the link.
+**Windows:** `start.bat` / `start.ps1` don't run the migrations yet: run `.venv\Scripts\alembic upgrade head` once yourself.
 
 ## Manual steps (what start.sh does)
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
+.venv/bin/alembic upgrade head
 cd web && npm install && npx vite build && cd ..
-.venv/bin/uvicorn app:app --host 0.0.0.0 --port 8080
+.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8092
 ```
 
 ## Dev mode (hot reload for the UI)
 Run two terminals:
 ```bash
-.venv/bin/uvicorn app:app --port 8080 --reload     # API
+.venv/bin/uvicorn app:app --port 8092 --reload     # API
 cd web && npx vite                                 # UI on http://localhost:5173
 ```
-Vite forwards `/api/*` to `:8080` (see `web/vite.config.js`). After UI changes, run `npx vite build` again so `:8080` serves the new version.
+Vite forwards `/api/*` to `:8092` (see `web/vite.config.js`), keeping the browser's Host, so the CSRF origin check
+passes in dev too. After UI changes, run `npx vite build` so `:8092` serves them.
 
 ## Test without the UI
 ```bash
@@ -107,7 +135,9 @@ Restoration starts the moment a take is uploaded, one take at a time (two at onc
 |---|---|
 | `ffmpeg: command not found` / "Could not process audio" | Install ffmpeg and make sure it's on PATH |
 | Page shows `{"detail":"Not Found"}` | `web/dist` wasn't built: run `cd web && npx vite build`, then restart the server |
-| `Address already in use` | Something else uses 8080: `PORT=9000 ./start.sh`, or `lsof -i :8080` to find it |
+| `Address already in use` | Something else uses 8092: `PORT=9000 ./start.sh`, or `lsof -i :8092` to find it |
+| `403 Security token missing` | The page is older than the server: reload it (it fetches a fresh CSRF cookie) |
+| `/api/v1/ready` says `db:false` | Postgres isn't running, or `.env` passwords are wrong |
 | pip fails building `pedalboard`/`librosa` | Use Python 3.11–3.14 with wheels; upgrade pip: `.venv/bin/pip install -U pip` |
 | npm warns `install-scripts … esbuild` | Harmless on npm 11; the build still works |
 | No Fall takes ~15 s | Expected: pitch tracking for auto-tune is the slow part. Studio Air takes ~3 s |

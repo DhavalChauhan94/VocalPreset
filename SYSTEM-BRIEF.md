@@ -15,7 +15,7 @@ listening on real, bad takes. Meters (Phantom score, LUFS) only support the ears
 
 ## The flow
 ```
-IN THE BROWSER (React, web/)              ON THE SERVER (FastAPI, app.py, port 8080)      USES (optional)
+IN THE BROWSER (React, web/)              ON THE SERVER (FastAPI, server/, port 8092)      USES (optional)
 1 Upload a vocal  ─────── vocal ───────▶  Check the take        analysis.py               Phantom, in WSL Ubuntu
                   ◀─ report + score ────        │ then, in the background
                                           AI clean-up           restore.py                AI models + GPU
@@ -25,8 +25,9 @@ IN THE BROWSER (React, web/)              ON THE SERVER (FastAPI, app.py, port 8
 4 Live mixer (8 knobs)  ◀── 2 stems + duck curve ── (fix waits for the AI clean-up if it isn't done)
 5 Download / Share ── knob settings ───▶  Export                fixer.render  → MP3 320k / WAV 16-bit
 ```
-- Nothing waits on a request: the server runs each take in a thread, and the browser polls `GET /api/jobs/{id}`.
-- API: `POST /api/takes` (upload) → `/api/takes/{id}/key` → `/api/takes/{id}/fix` → `/api/takes/{id}/mix` (export).
+- Nothing waits on a request: takes run in a bounded worker pool (state saved in Postgres), and the browser polls `GET /api/v1/takes/{id}`.
+- Accounts: guests upload; Fix needs sign-up → 1 free mix (email confirmed) → ₹ credit packs. Security and go-live checklist: SECURITY.md.
+- API (all `/api/v1`): `POST /takes` (upload) → `/takes/{id}/key` → `/takes/{id}/fix` → `/takes/{id}/mix` (export); plus `/auth/*`, `/billing/*`, `/admin/*`.
 - After the fix, Phantom checks the result again, so the page shows a before → after score.
 
 ## Inside the fix (fixer.py)
@@ -67,7 +68,7 @@ ringing cuts                               │        Colour (Airwindows Channel
 | `models/`, `plugins/`, `out/` | Downloads and renders: git-ignored. `out/` is wiped at every server start |
 
 ## Run and test
-- Windows: `start.bat` → http://localhost:8080 (macOS/Linux: `./start.sh`). The first start downloads the Airwindows
+- Windows: `start.bat` → http://localhost:8092 (macOS/Linux: `./start.sh`; needs `.env` + Postgres, see SETUP.md). The first start downloads the Airwindows
   plugin (13 MB, checksum-checked) and the AI models (~1.8 GB).
 - NVIDIA GPU (makes the AI clean-up ~6x faster): `.venv\Scripts\python -m pip install --no-cache-dir "torch==2.14.1+cu130" --index-url https://download.pytorch.org/whl/cu130`
 - Optional helpers: Phantom (WSL Ubuntu) and the key-service (Docker in WSL); see SETUP.md.

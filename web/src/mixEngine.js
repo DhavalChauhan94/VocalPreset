@@ -8,7 +8,7 @@ const decode = async (ctx, url) => ctx.decodeAudioData(await (await fetch(url)).
 export async function createMixEngine(ctx, { raw, stems, duck, fx, settings }) {
   const [rawBuf, b0, b1, ...irs] = await Promise.all([
     decode(ctx, raw), decode(ctx, stems[0]), decode(ctx, stems[1]),
-    ...["room", "plate", "hall"].map((s) => decode(ctx, `/api/ir/${s}.wav`)),
+    ...["room", "plate", "hall"].map((s) => decode(ctx, `/api/v1/ir/${s}.wav`)),
   ]);
   const IR = { room: irs[0], plate: irs[1], hall: irs[2] };
   const curve = Float32Array.from(duck);

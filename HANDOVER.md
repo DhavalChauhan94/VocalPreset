@@ -1,6 +1,15 @@
 # Handover
 
-_Last updated: 2026-11-14. Prototype, runs locally, not deployed. What changed, day by day, is in [CHANGELOG.md](CHANGELOG.md)._
+_Last updated: 2026-11-21. Production-hardened locally (accounts, Postgres, payments, security), not deployed. What changed, day by day, is in [CHANGELOG.md](CHANGELOG.md)._
+
+## Production layer (2026-11-21, branch `production-hardening`, not pushed)
+- **Accounts:** email + password (Argon2id) or Google; roles `user` / `admin`; `/admin` panel. Guests upload and see the analysis; **Fix** asks them to sign up, and their upload moves into the new account.
+- **Free + paid:** 1 free mix once the email is confirmed, then rupee credit packs via Razorpay (placeholder prices ₹49 / ₹199 / ₹499, editable in Admin → Plans). A failed mix refunds automatically.
+- **Database:** PostgreSQL `vocalpreset` (schema `vp`) with an owner role for migrations and a least-privilege app role; Alembic migrations; append-only credit ledger and audit log.
+- **Security:** CSRF, brute-force lockout, rate limits (Redis), owner-only takes and files, security headers, bounded job queue, auto-deleting uploads. Full list, go-live checklist and rollback: **SECURITY.md**.
+- **Tests:** 75 pass (`tests/test_api_security.py` has the 40 security/business-rule tests; they run on `vocalpreset_test`).
+- **Mac GPU hang fixed:** the second AI restoration in one server process hung forever in PyTorch MPS (cross-thread model use; also in the pre-hardening code, Mac only). All restoration now runs on one owner thread, with a 25-min guard.
+- **Not done (needs your accounts/decisions):** HTTPS hosting, SMTP for real emails, Razorpay keys, Google OAuth client, real prices, privacy/terms/refund pages. Windows `start.ps1` doesn't run migrations yet.
 
 ## What works today
 - **Analysis:** Phantom (FadeLab) runs about 20 checks on every upload and produces a studio-readiness score (0–100) and an animated plain-English report. If Phantom isn't installed, the fix still runs with a generic polish.
