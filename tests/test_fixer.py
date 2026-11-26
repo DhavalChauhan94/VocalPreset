@@ -26,7 +26,66 @@ def test_plan_from_real_report():
 
 
 def test_plan_without_report_is_full_chain():
-    assert ids(fixer.plan(None)) == ["clean", "eq", "bright", "dynamics", "sibilance", "tone", "gate", "space", "master"]
+    # engineer's order: corrective EQ + levelling -> gate -> compression -> additive EQ -> colour -> de-ess
+    assert ids(fixer.plan(None)) == ["clean", "eq", "ride", "gate", "dynamics", "bright", "tone", "sibilance",
+                                     "space", "master"]
+    mel = ids(fixer.plan(None, style="melodic"))                        # signed off: its old order, no levelling
+    assert "ride" not in mel and mel.index("bright") < mel.index("dynamics") < mel.index("gate")
+    assert "target" not in next(s for s in fixer.plan(None, style="melodic") if s["id"] == "eq")["params"]
+    rap = fixer.settings(style="rap")                                   # up front: just a little room + echo
+    assert 0 < rap["reverb"] < 0.2 and 0 < rap["delay"] < 0.2
+
+
+def test_chunked_world_matches_one_call():
+    t = np.arange(int(SR * 25.3)) / SR                                  # 3 chunks, the last one short
+    f = 220 * 2 ** (np.sin(2 * np.pi * 0.3 * t) / 2)                   # a slow glide over an octave
+    x = (0.3 * np.sin(2 * np.pi * np.cumsum(f) / SR) * (np.sin(2 * np.pi * 0.5 * t) > -0.3)).astype(np.float64)
+    f0, _ = pw.harvest(x, SR, f0_floor=60.0, f0_ceil=700.0, frame_period=tune.FRAME_MS)
+    g0, gt, sp, ap = tune.analyse(x)
+    assert len(g0) == len(f0) == len(gt) == len(sp) == len(ap)          # frames line up across chunk joins
+    v = (f0 > 0) & (g0 > 0)
+    assert np.mean((f0 > 0) == (g0 > 0)) > 0.99 and np.median(np.abs(1200 * np.log2(g0[v] / f0[v]))) < 1
+
+
+def test_parallel_synthesis_cuts_only_in_long_gaps():
+    n_fr = 4000                                                          # 20 s: phrases of 300 frames, 40-frame gaps
+    f0 = np.where((np.arange(n_fr) % 340) < 300, 220.0, 0.0)
+    f0[1000:1008] = 0                                                    # a short gap: must never be cut
+    x = np.sin(2 * np.pi * 220 * np.arange(int(n_fr * 220.5)) / SR) * 0.3
+    t = np.arange(n_fr) * tune.FRAME_MS / 1000
+    sp, ap = pw.cheaptrick(x, f0, t, SR), pw.d4c(x, f0, t, SR)
+    one = pw.synthesize(f0, sp, ap, SR, tune.FRAME_MS)[: len(x)]
+    par = tune.synthesize(f0, sp, ap, len(x))
+    assert len(par) == len(x)
+    for s in range(0, n_fr - 340, 340):                                  # every phrase: same energy as one call
+        a, b = int((s + 20) * 220.5), int((s + 280) * 220.5)
+        e1, e2 = np.mean(one[a:b] ** 2), np.mean(par[a:b] ** 2)
+        assert abs(10 * np.log10(e2 / e1)) < 0.5
+    a, b = int(990 * 220.5), int(1018 * 220.5)                           # around the short gap: untouched
+    assert np.allclose(one[a:b], par[a:b], atol=1e-6) or np.mean(par[a:b] ** 2) > 0.5 * np.mean(one[a:b] ** 2)
+
+
+def test_autotune_mask_stays_aligned_on_long_takes():
+    # a 220-sample frame (not 220.5) drifted the voiced mask 0.136 s late by 60 s: it re-synthesised the noise below
+    t = np.arange(SR * 60) / SR
+    x = np.where(t < 59.0, 0.3 * np.sin(2 * np.pi * 233 * t), 0.0)
+    burst = (t >= 59.0) & (t < 59.4)
+    x[burst] = 0.05 * np.random.default_rng(1).standard_normal(burst.sum())     # breath / consonant noise
+    y = tune.autotune(x[None].astype(np.float32), "heavy", "A major")[0]
+    keep = (t >= 59.06) & (t < 59.35)
+    assert np.abs(y[keep] - x[keep]).max() < 1e-3
+
+
+def test_ride_evens_words_but_never_lifts_gaps():
+    t = np.arange(SR * 6) / SR
+    tone = np.sin(2 * np.pi * 220 * t).astype(np.float32)
+    amp = np.select([t < 2, t < 3, t < 5], [0.5, 0.0, 0.1], 0.0)        # loud phrase, gap, phrase 14 dB quieter, gap
+    y = fixer.ride(tone * amp, range_db=6.0)
+    rms = lambda a, b: 20 * np.log10(np.sqrt(np.mean(y[int(a * SR):int(b * SR)] ** 2)) + 1e-12)
+    loud, quiet = rms(0.5, 1.5) - 20 * np.log10(0.5 / np.sqrt(2)), rms(3.5, 4.5) - 20 * np.log10(0.1 / np.sqrt(2))
+    assert quiet - loud > 5.0                                                # the 14 dB gap shrinks by 5+ dB
+    assert abs(loud) <= 6.01 and abs(quiet) <= 6.01                          # never more than range_db
+    assert rms(2.3, 2.7) < -100 and rms(5.3, 5.9) < -100                     # silence stays silent
 
 
 def test_autotune_step_and_levels():

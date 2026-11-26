@@ -82,7 +82,7 @@ export default function App() {
   };
   const takeNo = useRef(0);                    // bumps per new take so stale polls stop
 
-  const poll = async (id, until) => {
+  const poll = async (id, until, waitCheck = false) => {
     const me = takeNo.current;
     for (let misses = 0; ;) {
       await new Promise((res) => setTimeout(res, 400));
@@ -96,7 +96,7 @@ export default function App() {
       const j = await r.json();
       setJob(j);
       if (j.status === "error") throw new Error(j.error);
-      if (until.includes(j.status)) return j;
+      if (until.includes(j.status) && !(waitCheck && j.checking)) return j;   // checking: playable, report still coming
     }
   };
   // fetch() rejects with a bare "Failed to fetch" when the server is unreachable; say what to do instead
@@ -147,7 +147,7 @@ export default function App() {
       const d = await r.json();
       if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Couldn't start the fix");
       setJob((j) => ({ ...j, status: "fixing", stage: "Planning the fix", slot: 0 }));
-      await poll(job.id, ["done"]);
+      await poll(job.id, ["done"], true);
     } catch (e) { setErr(explain(e)); setJob((j) => j && { ...j, status: "analysed" }); }
   };
   const busy = job?.status === "analysing" || job?.status === "fixing";

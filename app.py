@@ -200,11 +200,20 @@ def _analyse_take(tid):
     except Exception as e:      # undecodable upload; the raw error holds server paths, so log it, don't send it
         print(f"take {tid}: {e}")
         t.update(status="error", error="We couldn't read this file as audio. Try an mp3, wav, m4a or a voice note.")
-    if tid in RESTORING:        # after the analysis, not alongside: together they pushed Phantom past its 60 s timeout
-        _restore_take(tid)
 
 
 RESTORING: dict[str, threading.Event] = {}   # take id -> set once its AI restoration finished (or failed)
+KEYING: dict[str, threading.Event] = {}      # take id -> set once the vocal-only key is known (or failed)
+
+
+def _key_take(tid):
+    t = JOBS[tid]
+    try:
+        t["key_vocal"] = keys.detect(t["input"])
+    except Exception as e:      # silent take (ValueError) or undecodable: take_key reports it
+        t["key_vocal_error"] = e
+    finally:
+        KEYING[tid].set()
 
 
 def _restore_take(tid):
@@ -222,6 +231,7 @@ def _restore_take(tid):
 
 def _fix_take(tid, autotune, key, style):
     t = JOBS[tid]
+    run = t["fix_run"] = t.get("fix_run", 0) + 1
 
     def progress(kind, **kw):
         if kind == "plugin":
@@ -247,16 +257,24 @@ def _fix_take(tid, autotune, key, style):
         y, _ = engine.sf.read(wav, always_2d=True)
         t.update(lufs_out=round(float(engine.lufs(y.T)), 2), peaks_after=_peaks(wav),
                  wav=f"/api/file/{tid}.wav?t={int(time.time())}", mp3=f"/api/file/{tid}.mp3?t={int(time.time())}")   # ?t: re-fix = new URL, no stale cache
-        try:
-            tuned = t.get("key") if autotune != "off" else None   # key auto-tune actually used
-            after = fixer.visible(analysis.analyze(dry), tuned_key=tuned)
-            t.update(analysis_after=after, score_after=fixer.score(after, t.get("analysis")),
-                     fixed=fixer.fixed(t.get("analysis"), after))
-        except Exception as e:
-            t["analysis_after_error"] = str(e)[:300] or type(e).__name__
-        t.update(status="done", stage="Done", seconds=round(time.time() - t["t_fix"], 1))
     except Exception as e:
         t.update(status="error", error=str(e)[:300])
+        return
+    # the vocal is ready: hand it over now, the Phantom re-check (~20-45 s) fills in the report after (UI polls `checking`)
+    t.update(status="done", stage="Done", seconds=round(time.time() - t["t_fix"], 1), checking=True,
+             analysis_after=None, score_after=None, fixed=None, analysis_after_error=None)
+    try:
+        tuned = t.get("key") if autotune != "off" else None   # key auto-tune actually used
+        after = fixer.visible(analysis.analyze(dry), tuned_key=tuned)
+        if t.get("fix_run") == run:                            # a newer Fix started meanwhile: this check is stale
+            t.update(analysis_after=after, score_after=fixer.score(after, t.get("analysis")),
+                     fixed=fixer.fixed(t.get("analysis"), after))
+    except Exception as e:
+        if t.get("fix_run") == run:
+            t["analysis_after_error"] = str(e)[:300] or type(e).__name__
+    finally:
+        if t.get("fix_run") == run:
+            t["checking"] = False
 
 
 def _mix_take(tid, version, s):
@@ -305,9 +323,12 @@ async def create_take(vocal: UploadFile = File(...)):
     os.replace(path, final)
     JOBS[tid] = {"id": tid, "input": final, "title": _title(vocal.filename), "status": "analysing", "stage": "Listening to your take",
                  "slot": None, "t0": time.time()}
-    if restore.available():
-        RESTORING[tid] = threading.Event()
     threading.Thread(target=_analyse_take, args=(tid,), daemon=True).start()
+    KEYING[tid] = threading.Event()   # the vocal's key (~20 s on a 3-min take) is ready before the user asks for it
+    threading.Thread(target=_key_take, args=(tid,), daemon=True).start()
+    if restore.available():     # alongside the analysis (GPU vs Phantom's CPU in WSL; its timeout is 120 s now)
+        RESTORING[tid] = threading.Event()
+        threading.Thread(target=_restore_take, args=(tid,), daemon=True).start()
     return {"id": tid}
 
 
@@ -321,7 +342,13 @@ def take_key(tid: str, beat: UploadFile | None = File(None)):
         t["beat"] = os.path.join(TAKES, f"{tid}_beat{ext if ext in _MEDIA_EXT else '.bin'}")   # never served
         os.replace(path, t["beat"])
     try:
-        t["key_info"] = keys.detect(t["input"], t.get("beat"))
+        if not t.get("beat") and tid in KEYING:              # vocal only: computed at upload
+            KEYING[tid].wait()
+            if "key_vocal_error" in t:
+                raise t["key_vocal_error"]
+            t["key_info"] = t["key_vocal"]
+        else:
+            t["key_info"] = keys.detect(t["input"], t.get("beat"))
     except ValueError as e:      # silent audio / no sung notes
         raise HTTPException(422, str(e))
     return t["key_info"]
@@ -386,7 +413,7 @@ def job(job_id: str):
     j = dict(JOBS[job_id])
     j["elapsed"] = round(time.time() - j.pop("t_fix", j.pop("t0")), 1)
     j.pop("t0", None)
-    for k in ("input", "beat", "restored"):   # server paths, not for the client
+    for k in ("input", "beat", "restored", "key_vocal", "key_vocal_error"):   # server paths + internals, not for the client
         j.pop(k, None)
     if "style" in j:
         j["names"] = {ext: _download_name(j, ext) for ext in ("mp3", "wav")}

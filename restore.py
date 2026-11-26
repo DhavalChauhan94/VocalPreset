@@ -4,7 +4,8 @@ won the owner's blind A/B on 2026-11-13 (7 of 9 clips). Optional: without audio-
 
     python restore.py --download        # fetch the two models (~0.9 GB each) into models/ (git-ignored)
 
-Speed (measured): ~7x the take's length on a 6-core laptop CPU, ~1.2-1.8x on an RTX 3050 laptop GPU (SETUP.md).
+Speed (measured): ~7x the take's length on a 6-core laptop CPU; on an RTX 3050 laptop GPU ~1.2x in fp32, ~0.55x with
+the fp16 autocast used whenever CUDA is there (45 s take: 59 -> 24 s).
 """
 import importlib.util
 import logging
@@ -32,7 +33,10 @@ def available():
 def _separator(model, overlap):
     if model not in _SEPS:
         from audio_separator.separator import Separator    # imports torch: only when restoration is used
+        import torch
+        # fp16 autocast on CUDA: 2.5x faster on an RTX 3050 (45 s take: 59 -> 24 s), output within -74.6 dB (inaudible)
         sep = Separator(log_level=logging.WARNING, model_file_dir=MODEL_DIR, output_format="WAV",
+                        use_autocast=torch.cuda.is_available(),
                         mdxc_params={"segment_size": 256, "override_model_segment_size": False, "batch_size": None,
                                      "overlap": overlap, "pitch_shift": 0})
         sep.load_model(model_filename=model)                # downloads the model if it's missing

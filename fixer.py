@@ -4,11 +4,12 @@ plan()  pure: report -> ordered steps (plain-English label + why for the UI).
 fix()   applies them. Tone is matched to TARGET by measuring the take, not by fixed EQ moves.
 score() 0-100 "studio readiness" from a Phantom report.
 
-Chain order (dynamics before the final tone match, since compressors reshape the balance):
-PREP (always full, cached per take): clean (HPF + spectral denoise) -> hum notches -> resonance cuts -> auto-tune.
+Chain order = an engineer's vocal chain (corrective work before compression, additive tone after it, de-ess last):
 Before it all (restore.py, optional): AI de-noise + de-reverb of the raw take.
-POLISH (scaled by the Mix amount): rough tone + Airwindows Air3 -> serial + parallel compression + peak control
--> dynamic harshness + Airwindows DeBess -> Airwindows Channel9 console + final tone match -> gap expander
+PREP (always full, so the Mix knob's dry side is clean too): clean (HPF + spectral denoise) -> hum notches ->
+resonance cuts + corrective tone toward the style's reference curve -> auto-tune -> word-by-word levelling (clip gain).
+POLISH (scaled by the Mix amount): gap expander -> serial + parallel compression + peak control -> presence/air EQ +
+Airwindows Air3 -> Airwindows Channel9 console + final tone match -> dynamic harshness + Airwindows DeBess
 (pro.py; our own exciter / de-esser / saturation when the plugin isn't installed).
 SPACE: doubler + ducked convolution reverb (Dragonfly's captured IRs, ir/) + ducked ping-pong delay -> true-peak master.
 Tuned on a real 83 s laptop-mic take: score 61 -> 84, 7 kHz -28.7 -> -8.8 dB vs 1 kHz, gaps
@@ -87,21 +88,26 @@ def plan(report, autotune="off", key=None, style="pop", restore=False):   # "pop
     s.append(_step("eq", "Tame ringing and boxy spots",
                    f"{n_res} narrow ringing tone(s) were found; we measure them and cut each one."
                    if n_res else "We measure narrow ringing tones in your voice and cut any that stick out.",
-                   ("resonant_peak",)))
+                   ("resonant_peak", "mud"), **({"target": STYLES[style]["target"]} if STYLES[style]["shape"] else {})))
     # after the resonance cuts: a tuned voice holds steady notes whose harmonics look like resonances
     if autotune in AUTOTUNE:
         s.append(_step("autotune", f"Auto-tune ({autotune})",
                        f"Pulls each note onto the nearest note of {key or 'the detected key'}, smoothly.",
                        (), level=autotune, key=key or "auto"))
-    s.append(_step("bright", "Clarity and smooth air",
-                   "Opens up the top of your voice with smooth, silky air instead of harsh fizz."))
-    s.append(_step("dynamics", f"{STYLES[style]['label']} dynamics", why["dynamics"]))
-    s.append(_step("sibilance", "Tame harshness and S sounds",
-                   "Harsh upper-mids and sharp 'S'/'T' sounds are turned down only at the moments they stab out.",
-                   ("sibilance", "harshness")))
-    s.append(_step("tone", f"{STYLES[style]['label']} tone", "Analog-style console colour, then " + why["tone"][0].lower() + why["tone"][1:],
-                   ("mud",)))
-    s.append(_step("gate", "Silence the gaps", "Turns down background noise between phrases.", ("noise_floor", "snr")))
+    if STYLES[style]["ride_db"]:
+        s.append(_step("ride", "Even out every word",
+                       "Quiet words come up and loud ones come down before compression, like an engineer riding the fader.",
+                       (), range_db=STYLES[style]["ride_db"]))
+    polish = {"gate": _step("gate", "Silence the gaps", "Turns down background noise between phrases.", ("noise_floor", "snr")),
+              "dynamics": _step("dynamics", f"{STYLES[style]['label']} dynamics", why["dynamics"]),
+              "bright": _step("bright", "Clarity and smooth air",
+                              "Opens up the top of your voice with smooth, silky air instead of harsh fizz."),
+              "tone": _step("tone", f"{STYLES[style]['label']} tone",
+                            "Analog-style console colour, then " + why["tone"][0].lower() + why["tone"][1:]),
+              "sibilance": _step("sibilance", "Tame harshness and S sounds",
+                                 "Harsh upper-mids and sharp 'S'/'T' sounds are turned down only at the moments they stab out.",
+                                 ("sibilance", "harshness"))}
+    s += [polish[k] for k in STYLES[style]["order"]]
     if "clipping" in pr or "lossy_codec" in pr:
         s.append(_step("note", "Damage we can't fully undo",
                        "Distorted (clipped) or heavily compressed audio has lost some detail; "
@@ -133,18 +139,28 @@ REVERB_STYLES = ("room", "plate", "hall")
 # pop     Ariana / Dua Lipa / Olivia Rodrigo / Billie Eilish: serial compression (Nigro: "double compressing"),
 #         harshness control ("I hate harsh 3-4 kHz", Charlie Holmes), an air shelf, the reverb as "the flavour" (Nigro),
 #         ducked under the vocal (Dua Lipa). Also suits lo-fi. Tone targets are dB vs 1 kHz, like TARGET ("check").
+PREP = ("clean", "hum", "eq", "autotune", "ride")      # corrective work: always full strength (both Mix stems)
+POLISH = ("gate", "dynamics", "bright", "tone", "sibilance")   # the engineer's order (a style may keep its own)
 STYLES = {
-    "rap": {"label": "Rap", "file": "Rap", "autotune": "off",
-            "target": [-6.0, -6.5, -4.5, 0.0, -2.5, -8.0, -13.5, -18.5],
+    # target: band_spectrum of a released acapella in this style (ab-test/step1/refs.py), so the tone is measured, not
+    # hand-set. ride_db: word-by-word levelling range (pop acapellas hold a 7-8 LU loudness range, our raw take 14.6).
+    # order: the polish stages (POLISH = an engineer's order). shape: tone-match toward target before compression too.
+    # owner, 2026-11-26: the new rap was crisp but thin, not hitting -> Toliver-like body under the crisp top, gentler
+    # levelling (accents hit), and a little room + 1/8 echo + width since rap has no backing vocals filling the space.
+    "rap": {"label": "Rap", "file": "Rap", "autotune": "off", "ride_db": 3.0, "order": POLISH, "shape": True,
+            "target": [4.0, 6.0, 6.0, 0.0, -2.5, -8.0, -13.5, -18.5],   # shortcut: hand-set, no rap reference yet; measure one
             "polish": {"thr1": -27.0, "ratio1": 5.0, "thr2": -23.0, "ratio2": 3.0, "parallel": 0.6, "peak": 5.5,
                        "gate": -40.0, "gate_below": 17.0,
                        "air": 0.58, "drive": 0.62, "saturation": 0.32, "exciter": 0.10, "harsh": 4.0, "deess": 9.0},
-            "settings": {"reverb": 0.06, "reverb_style": "room", "delay": 0.08, "delay_style": "slap",
-                         "feedback": 0.05, "width": 0.12, "mod": 0.0},
+            "settings": {"reverb": 0.12, "reverb_style": "room", "delay": 0.14, "delay_style": "eighth",
+                         "feedback": 0.12, "width": 0.18, "mod": 0.0},
             "why": {"dynamics": "Crushed like a rap record: hard compression plus a heavy parallel blend, so every bar hits.",
                     "tone": "More midrange bite and a tight low end that sits on top of the beat's bass.",
-                    "space": "Bone-dry and in your face, with just a tiny room and slap so it isn't flat."}},
-    "melodic": {"label": "Melodic rap", "file": "Melodic", "autotune": "heavy",
+                    "space": "Up front and punchy, with a small room and a short echo filling the space around you."}},
+    # melodic keeps the chain the owner signed off (2026-11-26 blind pick: old over the reordered one on real + room
+    # takes); its output already measures as Don Toliver's "Private Landing" (ab-test/step1/refs.py)
+    "melodic": {"label": "Melodic rap", "file": "Melodic", "autotune": "heavy", "ride_db": 0.0, "shape": False,
+                "order": ("bright", "dynamics", "sibilance", "tone", "gate"),
                 "target": [-4.0, -5.0, -5.0, 0.0, -4.0, -9.5, -14.0, -18.5],
                 "polish": {"thr1": -22.0, "ratio1": 4.0, "thr2": -20.0, "ratio2": 3.0, "parallel": 0.35, "peak": 8.0, "gate": -32.0, "gate_below": 24.0,
                            "air": 0.60, "drive": 0.55, "saturation": 0.3, "exciter": 0.12, "harsh": 4.5, "deess": 9.0},
@@ -153,8 +169,8 @@ STYLES = {
                 "why": {"dynamics": "Heavy, smooth compression with tape grit after the tuning, the wavy trap sound.",
                         "tone": "Warm body and a smooth top, so the hard tuning sounds rich, not harsh.",
                         "space": "A long dark hall, quarter-note echoes and wobbling wide doubles: the Travis / Don Toliver space."}},
-    "pop": {"label": "Singer / Pop", "file": "Pop", "autotune": "medium",
-            "target": [-5.0, -6.0, -5.0, 0.0, -3.5, -8.5, -12.5, -16.5],
+    "pop": {"label": "Singer / Pop", "file": "Pop", "autotune": "medium", "ride_db": 6.0, "order": POLISH, "shape": True,
+            "target": [-24.4, -3.2, 0.9, 0.0, -7.4, -19.2, -23.8, -29.7],   # mean of Bieber "Sorry" + Weeknd "Call Out My Name"
             "polish": {"thr1": -22.0, "ratio1": 3.0, "thr2": -20.0, "ratio2": 2.5, "parallel": 0.25, "peak": 8.0, "gate": -32.0, "gate_below": 24.0,
                        "air": 0.62, "drive": 0.45, "saturation": 0.15, "exciter": 0.12, "harsh": 5.0, "deess": 10.0},
             "settings": {"reverb": 0.42, "reverb_style": "plate", "delay": 0.2, "delay_style": "eighth",
@@ -440,9 +456,6 @@ def master(st, lufs_target=TARGET_LUFS, ceiling=CEILING_DBTP):
 
 
 # ---------- the chain ----------
-PREP = ("clean", "hum", "eq", "autotune")              # cleanup + tuning: always full strength, cached per take
-POLISH = ("bright", "dynamics", "sibilance", "tone", "gate")
-
 
 def _prep_step(y, step):
     p, sid = step["params"], step["id"]
@@ -454,11 +467,31 @@ def _prep_step(y, step):
             sos = tf2sos(*iirnotch(f, 25.0, SR))
             y = sosfilt(sos, sosfilt(sos, y))
         return y
-    if sid == "eq":
-        return _pb([PeakFilter(f, g, q) for f, g, q in find_resonances(y)], y)
+    if sid == "eq":           # ringing cuts, then the style's reference tone: mud and boom go before anything is compressed
+        y = _pb([PeakFilter(f, g, q) for f, g, q in find_resonances(y)], y)
+        return match_tone(y, p["target"]) if "target" in p else y
     if sid == "autotune":
         return tune.autotune(y[None], p["level"], p["key"])[0]
+    if sid == "ride":
+        return ride(y, p["range_db"])
     return y
+
+
+def ride(y, range_db=6.0, win_s=0.4):
+    """Word-by-word levelling (an engineer's clip gain / vocal rider): each 0.4 s is pulled toward the take's sung
+    level, at most range_db either way. Gaps and breaths (>20 dB under the voice) hold the last gain, never get lifted."""
+    hop = int(SR * 0.05)
+    n = len(y) // hop
+    lvl = 10 * np.log10(uniform_filter1d((y[: n * hop] ** 2).reshape(n, hop).mean(1), int(win_s / 0.05)) + 1e-12)
+    ref = np.median(lvl[lvl > np.percentile(lvl, 95) - 20]) if n else 0.0
+    sung = lvl > ref - 20
+    g = np.where(sung, np.clip(ref - lvl, -range_db, range_db), np.nan)
+    idx = np.where(sung, np.arange(n), 0)
+    np.maximum.accumulate(idx, out=idx)                     # carry the last sung frame's gain through the gaps
+    g = np.nan_to_num(g[idx]) if sung.any() else np.zeros(n)
+    g = uniform_filter1d(g, 3)                              # 150 ms glide between words: no zipper, no pumping
+    gain = np.interp(np.arange(len(y)), np.arange(n) * hop + hop // 2, g)
+    return (y * 10 ** (gain / 20)).astype(np.float32)
 
 
 def _polish_step(y, sid, style):
@@ -496,7 +529,7 @@ def _polish_step(y, sid, style):
 
 def polish(prep, style=DEFAULT_STYLE):
     y = prep
-    for sid in POLISH:
+    for sid in STYLES[style]["order"]:
         y = _polish_step(y, sid, style).astype(np.float32)
     return y
 
