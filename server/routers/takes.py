@@ -131,7 +131,7 @@ def get_take(tid: str, request: Request, user: User | None = Depends(optional_us
 @router.delete("/takes/{tid}")
 def delete_take(tid: str, request: Request, user: User | None = Depends(optional_user), db: Session = Depends(get_db)):
     row = get_owned_take(tid, request, db, user)
-    if row.status in ("fixing", "mixing"):
+    if row.status in ("fixing", "mixing") or P.rechecking(tid):
         raise HTTPException(409, "Wait until this take finishes processing.")
     db.delete(row)
     db.commit()
@@ -203,6 +203,8 @@ def take_fix(tid: str, req: FixRequest, request: Request, user: User = Depends(r
     if t is None or "plan" not in t or t.get("status") not in ("analysed", "done", "error"):
         raise HTTPException(409, "Wait for the analysis to finish.")
     busy = db.scalar(select(func.count()).select_from(Take).where(Take.user_id == u.id, Take.status == "fixing"))
+    # a mix that's playable but still re-checking holds a heavy worker: it counts toward "one mix at a time"
+    busy = busy or any(P.rechecking(i) for i in db.scalars(select(Take.id).where(Take.user_id == u.id, Take.status == "done")))
     if busy:
         raise HTTPException(429, "One mix at a time: wait for your current mix to finish.")
 

@@ -117,8 +117,14 @@ def load(tid: str, row=None) -> dict | None:
         state = dict(row.state)
     if not state:
         return None
+    state.pop("checking", None)      # a re-check can't survive a restart: don't leave the UI waiting on it
     LIVE[tid] = state
     return state
+
+
+def rechecking(tid: str) -> bool:
+    """A finished mix whose Phantom re-check is still running on a heavy worker: it still counts as busy."""
+    return bool(LIVE.get(tid, {}).get("checking"))
 
 
 def public_view(t: dict) -> dict:
