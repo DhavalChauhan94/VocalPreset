@@ -1,0 +1,65 @@
+/* Intro: a mic on fire, then an empty studio full of moving light. Tokens scoped to .in. */
+.in {
+  --black: #0b0606; --ember: #ff5a1f; --flame: #ffb347; --bone: #f7efe9; --smoke: #b9a7a0;
+  --display: "Tanker", Impact, "Arial Narrow", sans-serif;
+  --text: "General Sans", ui-sans-serif, system-ui, sans-serif;
+  --gutter: clamp(1.25rem, 4.5vw, 4.5rem);
+  position: relative; height: 360vh; background: var(--black); color: var(--bone); font-family: var(--text);
+}
+@media (max-width: 48rem) { .in { height: 340vh; } }
+
+.in-stage { position: sticky; top: 0; height: 100svh; overflow: hidden; isolation: isolate; }
+.in-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.in-stage[data-failed] { background: radial-gradient(ellipse 50% 60% at 55% 45%, #5a1606, var(--black) 70%); }
+.in-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.in-fallback { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; z-index: 1;
+  font: 400 clamp(4rem, 16vw, 16rem)/.85 var(--display); text-transform: uppercase; color: var(--bone); text-align: center; }
+.in :focus-visible { outline: 2px solid var(--flame); outline-offset: 3px; }
+
+/* the opening: the frame burns in, then the words and controls arrive */
+.in-after { opacity: 0; transform: translateY(12px); }
+.in-stage[data-ready] .in-after { animation: in-fade .9s cubic-bezier(.16, 1, .3, 1) calc(1.6s + var(--i) * 120ms) both; }
+@keyframes in-fade { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+
+.in-top { position: absolute; inset: 0 0 auto; z-index: 3; display: flex; justify-content: space-between; align-items: center;
+  padding: clamp(1rem, 3vh, 1.75rem) var(--gutter); }
+.in-mark { font: 400 1.6rem/1 var(--display); letter-spacing: .01em; color: var(--bone); text-decoration: none; }
+.in-top__cta { min-height: 44px; padding: 0 1.15rem; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--bone) 35%, transparent);
+  background: color-mix(in srgb, var(--black) 40%, transparent); color: var(--bone); font: 600 .95rem/1 var(--text); cursor: pointer;
+  backdrop-filter: blur(10px); transition: background-color .2s ease-out, color .2s ease-out, border-color .2s ease-out; }
+.in-top__cta:hover { background: var(--bone); color: var(--black); border-color: var(--bone); }
+
+/* hero: the burning headline is in the scene; under it, one line and the actions */
+.in-hero { position: absolute; left: var(--gutter); bottom: clamp(1.75rem, 6vh, 4rem); z-index: 2; display: grid; gap: 1rem; justify-items: start; max-width: 30rem; }
+.in-lead { margin: 0; font-size: clamp(1.05rem, 1.25vw, 1.25rem); line-height: 1.45; color: var(--bone); text-shadow: 0 2px 20px var(--black); }
+.in-actions { display: flex; flex-wrap: wrap; gap: .7rem; }
+.in-btn { display: inline-flex; align-items: center; gap: .6rem; min-height: 52px; padding: 0 1.45rem; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--bone) 40%, transparent); background: color-mix(in srgb, var(--black) 45%, transparent);
+  color: var(--bone); font: 600 1rem/1 var(--text); cursor: pointer; backdrop-filter: blur(10px);
+  transition: transform .18s ease-out, background-color .18s ease-out, border-color .18s ease-out, box-shadow .18s ease-out; }
+.in-btn:hover { transform: translateY(-2px); border-color: var(--bone); }
+.in-btn:active { transform: translateY(0); }
+.in-btn--primary { background: linear-gradient(180deg, #ff7a2f, #e8400f); border-color: transparent; color: #fff; }
+.in-btn--primary:hover { box-shadow: 0 10px 36px -8px color-mix(in srgb, var(--ember) 80%, transparent); }
+.in-btn__dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ember); }
+.in-btn__dot[data-on] { background: var(--flame); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ember) 60%, transparent); }
+.in-note { margin: 0; max-width: 40ch; font-size: .95rem; color: var(--smoke); }
+.in-hint { position: absolute; right: var(--gutter); bottom: clamp(1.75rem, 6vh, 4rem); z-index: 2; margin: 0; font-size: .9rem; font-weight: 600; color: var(--smoke); }
+
+@media (max-width: 48rem) {
+  .in-top__cta, .in-hint { display: none; }
+  }
+@media (prefers-reduced-motion: reduce) {
+  .in-stage .in-after { animation: none; opacity: 1; transform: none; }
+  .in-btn, .in-top__cta, .in-google { transition: none; }
+}
+
+
+/* light theme (the tool's switch): white page, navy ink, blue accent */
+:root[data-theme="light"] .in { --black: #f4f8fd; --bone: #0d1522; --smoke: #586477; --ember: #2f80ed; --flame: #2f80ed; }
+:root[data-theme="light"] .in-btn--primary { background: linear-gradient(180deg, #4a9bff, #2f6fe0); color: #fff; }
+:root[data-theme="light"] .in-btn--primary:hover { box-shadow: 0 10px 36px -8px rgb(47 128 237 / .6); }
+.in-top__end { display: flex; align-items: center; gap: .6rem; }
+:root[data-theme="light"] .in { --smoke: #3d4a5e; }
+:root[data-theme="light"] .in-lead { color: #05080f; text-shadow: 0 0 2px #fff, 0 1px 16px #fff; }
+:root[data-theme="light"] .in-fallback { background: linear-gradient(100deg, #05080f 35%, #1f5fd1); -webkit-background-clip: text; background-clip: text; color: transparent; }

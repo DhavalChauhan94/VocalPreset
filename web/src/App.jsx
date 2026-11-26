@@ -7,6 +7,10 @@ import { createMixEngine } from "./mixEngine.js";
 import { api } from "./api.js";
 import { AuthModal, Paywall, ResetPassword, UserMenu, VerifyBanner, useAuth } from "./auth.jsx";
 import { Dropzone, Pipeline, Waveform } from "./components/Parts.jsx";
+import Intro from "./components/Intro.jsx";
+import ThermalScan from "./components/ThermalScan.jsx";
+import StudioSection from "./components/StudioSection.jsx";
+import RecordSleeves from "./components/RecordSleeves.jsx";
 
 // three.js is ~80% of the JS and only draws the backdrop: load it after the page shows
 const Orb = lazy(() => import("./components/Orb.jsx"));
@@ -42,7 +46,7 @@ function useTheme() {
   const theme = choice === "system" ? (sysLight ? "light" : "dark") : choice;
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "light" ? "#f4f8fd" : "#07060b");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "light" ? "#f4f8fd" : "#0a0506");
     try { localStorage.setItem(THEME_KEY, choice); } catch { /* private mode */ }
   }, [theme, choice]);
   return [theme, choice, setChoice];
@@ -84,6 +88,7 @@ export default function App() {
     else if (q.get("signed_in")) { auth.refresh(); clean(); }
     else if (q.get("auth_error")) { setNotice("Google sign-in didn't complete. Try again or use email."); clean(); }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [pastIntro, setPastIntro] = useState(false);   // the tool's WebGL backdrop waits until the intro is done
   const [vocal, setVocal] = useState(null);
   const [job, setJob] = useState(null);        // the take as the server sees it (polled)
   const [err, setErr] = useState("");
@@ -98,6 +103,32 @@ export default function App() {
     const at = VOCAL_STYLES.find((s) => s.id === id).autotune;
     setStyle(id); setTune(at !== "off"); setLevel(at === "off" ? "light" : at);
   };
+  // the tool's own WebGL backdrop (orb + dots) starts when the tool is about a screen away, not behind the landing page
+  useEffect(() => {
+    const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) { setPastIntro(true); io.disconnect(); } }, { rootMargin: "100% 0px" });
+    io.observe(document.getElementById("studio"));
+    return () => io.disconnect();
+  }, []);
+
+  // a record clicked on the landing page picks its sound here
+  useEffect(() => {
+    const on = (e) => pickStyle(e.detail);
+    addEventListener("vp:pick-style", on);
+    return () => removeEventListener("vp:pick-style", on);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // landing page: blocks glide in as they arrive ([data-reveal]); main buttons lean toward the cursor ([data-magnetic])
+  useEffect(() => {
+    const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.setAttribute("data-in", ""); io.unobserve(e.target); } }), { threshold: 0.2 });
+    document.querySelectorAll("[data-reveal]").forEach((el) => io.observe(el));
+    const pull = (e) => document.querySelectorAll("[data-magnetic]").forEach((el) => {
+      const r = el.getBoundingClientRect(), dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+      const near = Math.hypot(dx, dy) < 140;
+      el.style.setProperty("--mx", `${near ? dx * 0.25 : 0}px`); el.style.setProperty("--my", `${near ? dy * 0.3 : 0}px`);
+    });
+    addEventListener("pointermove", pull, { passive: true });
+    return () => { io.disconnect(); removeEventListener("pointermove", pull); };
+  }, []);
   const takeNo = useRef(0);                    // bumps per new take so stale polls stop
 
   const poll = async (id, until, waitCheck = false) => {
@@ -272,7 +303,7 @@ export default function App() {
   const lightMode = theme === "light";
   const stages = lightMode ? LIGHT_STAGE_PALETTES : STAGE_PALETTES;
   const palette = busy ? stages[(job.slot ?? 0) % stages.length]
-    : done && showing === "before" ? ["#a78bfa", "#312e81"] : lightMode ? ["#4a9bff", "#103f9a"] : ["#ff5a36", "#6d28d9"];
+    : done && showing === "before" ? ["#a78bfa", "#312e81"] : lightMode ? ["#a8d4ff", "#5aa6ff"] : ["#ff5a1f", "#8e1410"];   // light: a soft sky-blue orb, so the words on it stay readable
 
   const reset = () => { stop(); takeNo.current += 1; setVocal(null); setJob(null); setErr(""); };
 
@@ -294,13 +325,20 @@ export default function App() {
 
   return (
     <>
-      <Suspense fallback={null}>
-        <DotWaves light={theme === "light"} />
-        <Orb getAnalyser={getAnalyser} busy={busy ? 1 : 0} palette={palette} light={theme === "light"} />
-      </Suspense>
+      {pastIntro && (
+        <Suspense fallback={null}>
+          <DotWaves light={theme === "light"} />
+          <Orb getAnalyser={getAnalyser} busy={busy ? 1 : 0} palette={palette} light={theme === "light"} />
+        </Suspense>
+      )}
       <div className="pointer-events-none fixed inset-0 -z-10 bg-[radial-gradient(ellipse_at_top,transparent_0%,color-mix(in_srgb,var(--bg)_35%,transparent)_85%)]" />
 
-      <main className="mx-auto flex min-h-full w-full max-w-md flex-col px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-10 lg:max-w-6xl lg:px-10">
+      <Intro light={lightMode} themeSwitch={<ThemeSwitch choice={themeChoice} onChange={setThemeChoice} />} />
+      <ThermalScan light={lightMode} />
+      <RecordSleeves />
+      <StudioSection light={lightMode} />
+
+      <main id="studio" className="mx-auto flex min-h-full w-full max-w-md flex-col px-4 pt-[max(1.25rem,env(safe-area-inset-top))] pb-10 lg:max-w-6xl lg:px-10">
         <header className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <span className="size-2.5 rounded-full bg-ember shadow-[0_0_14px_var(--ember)]" />
@@ -318,9 +356,9 @@ export default function App() {
 
         <div className="lg:grid lg:flex-1 lg:grid-cols-[1.1fr_1fr] lg:items-center lg:gap-16">
         <section className="rise mt-[18vh] mb-7 sm:mt-[14vh] lg:mt-0 lg:mb-0">
-          <h1 className="chrome text-[2.35rem] leading-[1.04] font-extrabold tracking-[-0.02em] sm:text-5xl lg:text-[4.1rem]">
+          <h2 className="font-display text-[3.2rem] uppercase leading-[.9] sm:text-6xl lg:text-[5.75rem]">
             Bedroom take.<br />Studio finish.
-          </h1>
+          </h2>
           <p className="lift-text mt-4 max-w-[36ch] text-[1.02rem] leading-relaxed text-fg/80 lg:mt-6 lg:text-lg">
             Drop a dry vocal. We check it like an engineer would, tell you what's off in plain words, and fix it, with optional auto-tune.
           </p>
