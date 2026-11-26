@@ -39,8 +39,8 @@ DIST = os.path.join(P.HERE, "web", "dist")
 CSP = "; ".join([
     "default-src 'self'",
     "script-src 'self' https://checkout.razorpay.com",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",     # React style={} attributes need inline
-    "font-src 'self' https://fonts.gstatic.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://api.fontshare.com",   # React style={} needs inline
+    "font-src 'self' https://fonts.gstatic.com https://cdn.fontshare.com",   # Tanker + General Sans (landing page)
     "img-src 'self' data: blob: https://*.razorpay.com",
     "media-src 'self' blob:",
     "connect-src 'self' https://*.razorpay.com",

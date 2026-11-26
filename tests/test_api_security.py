@@ -354,3 +354,12 @@ def test_validation_errors_are_short():
 def test_unknown_api_routes_are_json_404():
     r = Browser().get("/api/v1/nope")
     assert r.status_code == 404 and r.headers["content-type"].startswith("application/json")
+
+
+def test_csp_allows_only_the_font_hosts_the_pages_use():
+    csp = Browser().get("/api/v1/health").headers["content-security-policy"]
+    style = next(d for d in csp.split("; ") if d.startswith("style-src"))
+    font = next(d for d in csp.split("; ") if d.startswith("font-src"))
+    assert "https://api.fontshare.com" in style and "https://fonts.googleapis.com" in style
+    assert "https://cdn.fontshare.com" in font and "https://fonts.gstatic.com" in font
+    assert "*" not in style and "*" not in font          # never a wildcard font/style host
